@@ -111,7 +111,7 @@ function RegionsLayer({ data, selectedCode, onSelect, colors, tips }) {
 }
 
 function Legend({ layer, title, mapData, airMap }) {
-  const box = 'absolute top-3 left-3 z-[500] pointer-events-none bg-slate-900/90 backdrop-blur border border-slate-700 rounded-xl p-3 w-56 shadow-xl';
+  const box = 'spiro-legend absolute top-3 left-3 z-[500] pointer-events-none bg-slate-900/90 backdrop-blur border border-slate-700 rounded-xl p-3 w-56 shadow-xl';
   const noData = (
     <div className="flex items-center gap-1.5 mt-2 text-[10px] text-slate-400">
       <span className="inline-block w-3 h-3 rounded-sm" style={{ background: NO_DATA }} /> No data
@@ -500,7 +500,7 @@ export default function App() {
 
   // 2. Live air quality for ALL regions in one batch request, fetched only when the user switches to that mode
   useEffect(() => {
-    if (layer !== 'air') return;
+    if (layer !== 'air' && !selectedRegion) return; // also needed for the air-vs-health comparison of a selected region
     let cancelled = false;
     setAirLoading(true);
     setAirError(null);
@@ -509,7 +509,7 @@ export default function App() {
       .catch((e) => !cancelled && setAirError(e.message))
       .finally(() => !cancelled && setAirLoading(false));
     return () => { cancelled = true; };
-  }, [layer, retryAir]);
+  }, [layer, retryAir, Boolean(selectedRegion)]);
 
   // 3. Health colours: one request per filter combination, then cached (slider drags are debounced)
   useEffect(() => {
@@ -535,13 +535,30 @@ export default function App() {
     return () => { cancelled = true; };
   }, [selectedRegion, retryTick]);
 
-  // Shareable links: keep the view in the URL
+  // Shareable links + Back button. Picking a region or switching the map mode adds a history entry (so Back,
+  // in the browser and in the Android WebView, steps back through them); other filters just update the URL.
   useEffect(() => {
     const p = new URLSearchParams({ layer, pollutant: airPollutant, ind: indicatorCode, sex });
     if (selectedRegion) p.set('region', selectedRegion);
     if (year) p.set('year', year);
-    window.history.replaceState(null, '', `?${p}`);
+    const cur = new URLSearchParams(window.location.search);
+    const sameView = (cur.get('region') || '') === (selectedRegion || '') && (cur.get('layer') || 'health') === layer;
+    window.history[sameView ? 'replaceState' : 'pushState'](null, '', `?${p}`);
   }, [layer, airPollutant, selectedRegion, indicatorCode, sex, year]);
+
+  useEffect(() => { // Back / Forward: restore the view stored in the URL
+    const onPop = () => {
+      const q = new URLSearchParams(window.location.search);
+      setSelectedRegion((q.get('region') || '').toUpperCase() || null);
+      setLayer(q.get('layer') === 'air' ? 'air' : 'health');
+      if (q.get('pollutant')) setAirPollutant(q.get('pollutant'));
+      if (q.get('ind')) setIndicatorCode(q.get('ind'));
+      if (q.get('sex')) setSex(q.get('sex'));
+      if (q.get('year')) setYear(Number(q.get('year')));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   // Year "play" animation (health layer; stops at the latest year with data)
   useEffect(() => {
@@ -590,11 +607,24 @@ export default function App() {
   const airNow = analytics?.real_time_forecast;
   const airLevel = airNow?.levels?.find((l) => l.key === airNow.level);
   const pm = airNow?.pollutants?.find((p) => p.key === 'pm2_5');
-  const airLine = airLevel
+  const airLineBase = airLevel
     ? `Right now the air quality is "${airLevel.label}" (AQI ${airNow.aqi}).${pm?.who_ratio != null
         ? (pm.who_ratio > 1 ? ` Fine dust (PM2.5) is about ${fmt(pm.who_ratio)}× the WHO healthy limit.` : ' Fine dust (PM2.5) is within the WHO healthy limit.')
         : ''}`
     : null;
+
+  // How the two APIs relate: this region's live air-quality rank next to its PSA health rank (both among the regions)
+  const airRank = useMemo(() => {
+    const vals = airMap?.values;
+    if (!vals || !selectedRegion || vals[selectedRegion]?.aqi == null) return null;
+    const sorted = Object.entries(vals).filter(([, v]) => v.aqi != null).sort((a, b) => b[1].aqi - a[1].aqi);
+    const i = sorted.findIndex(([c]) => c === selectedRegion);
+    return i < 0 ? null : { rank: i + 1, count: sorted.length };
+  }, [airMap, selectedRegion]);
+  const healthRank = mapMatches ? mapData.values?.[selectedRegion]?.rank : null;
+  const airLine = airLineBase && airRank && healthRank
+    ? `${airLineBase} Side by side: its live air quality ranks #${airRank.rank} of ${airRank.count} regions (#1 = worst air) and its ${year} health figure ranks #${healthRank} (#1 = highest rate).`
+    : airLineBase;
 
   // What colours the map: live air quality OR the selected PSA health indicator
   const view = useMemo(() => {
@@ -700,7 +730,8 @@ export default function App() {
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
         {/* MAP */}
         <div className="absolute inset-0 md:relative md:flex-1 bg-[#0b1220] z-0">
-          <style>{'.leaflet-container{background:#0b1220}.leaflet-container path.leaflet-interactive:focus{outline:none}'}</style>
+          <style>{'.leaflet-container{background:#0b1220}.leaflet-container path.leaflet-interactive:focus{outline:none}'
+          + '@media (max-width:767px){.spiro-legend{width:10.5rem;padding:.5rem}.spiro-legend p,.spiro-legend div{font-size:9px}}'}</style>
           <MapContainer center={[12.8797, 121.774]} zoom={6} minZoom={6} maxZoom={10}
             maxBounds={PH_BOUNDS} maxBoundsViscosity={1.0} zoomControl={false}
             style={{ height: '100%', width: '100%' }}>
@@ -862,6 +893,9 @@ export default function App() {
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-4 py-2 text-sm text-slate-100 outline-none focus:border-emerald-500" />
               </div>
               <div className="grid grid-cols-1 gap-2">
+                {directory.length > 0 && ranked.length === 0 && (
+                  <p className="text-xs text-slate-500 text-center py-3">No regions match "{searchQuery}". Clear the search to see all 17 regions.</p>
+                )}
                 {ranked.map((r) => (
                   <button key={r.code} onClick={() => setSelectedRegion(r.code)}
                     className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-left border transition-all ${
@@ -874,7 +908,9 @@ export default function App() {
                 ))}
               </div>
               <p className="text-[10px] text-slate-500 pt-2">
-                Sources: PSA OpenSTAT (SDG 3 database). Air quality: Open-Meteo.com, using Copernicus Atmosphere Monitoring Service (CAMS) model data.
+                Sources: <a className="underline" href="https://openstat.psa.gov.ph/" target="_blank" rel="noopener noreferrer">PSA OpenSTAT</a> (SDG 3 database).
+                Air quality: <a className="underline" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a>, using
+                Copernicus Atmosphere Monitoring Service (CAMS) model data.
               </p>
             </div>
           </div>
