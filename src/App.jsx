@@ -3,8 +3,9 @@ import { MapContainer, TileLayer, GeoJSON, ZoomControl, useMap } from 'react-lea
 import 'leaflet/dist/leaflet.css';
 import {
   Activity, Wind, Heart, Search, RefreshCw, MapPin, ChevronUp, ChevronDown, Terminal, X, Filter,
-  TrendingUp, Play, Pause, BarChart2, Info, AlertTriangle, BookOpen
+  TrendingUp, Play, Pause, BarChart2, Info, AlertTriangle, BookOpen, WifiOff, Mic, MicOff
 } from 'lucide-react';
+import { useVoiceInput } from './useVoiceInput';
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'https://spiro-backend-production-5a52.up.railway.app';
@@ -42,6 +43,21 @@ const fmt = (v) => (v === null || v === undefined ? 'N/A' : +Number(v).toFixed(2
 const valueAt = (pts, year) => pts?.find((p) => p.year === year)?.value ?? null;
 const shortName = (n = '') => n.replace(/^Mortality rate attributed to /i, '');
 const isSub = (code) => code.split('.').length > 3;
+// ---- Security helpers -------------------------------------------------------------------------------
+// Text that goes into Leaflet tooltips is HTML, so anything that comes from outside is escaped first.
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Values read from the address bar are checked against allow-lists before the app uses them.
+const SEX_VALUES = ['Both Sexes', 'Male', 'Female'];
+const POLLUTANT_KEYS = ['overall', 'pm2_5', 'pm10', 'no2', 'o3', 'so2', 'co'];
+const safeInd = (v) => (/^[0-9A-Za-z.]{1,20}$/.test(v || '') ? v : '3.4.1');
+const safeSex = (v) => (SEX_VALUES.includes(v) ? v : 'Both Sexes');
+const safePollutant = (v) => (POLLUTANT_KEYS.includes(v) ? v : 'pm2_5');
+const safeRegion = (v) => (/^[A-Za-z0-9 _.-]{1,40}$/.test(v || '') ? v.toUpperCase() : null);
+const safeYear = (v) => { const y = Number(v); return Number.isInteger(y) && y >= 1990 && y <= 2100 ? y : null; };
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev';
+const BUILD_DATE = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '';
+
+const fmtSaved = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const limitText = (p) => (p.who_limit >= 1000 ? `${p.who_limit / 1000} mg/m³` : `${p.who_limit} µg/m³`);
 
 function MapResizeController() {
@@ -99,7 +115,7 @@ function RegionsLayer({ data, selectedCode, onSelect, colors, tips }) {
 
   const onEachFeature = (feature, layer) => {
     const { region_code: code, region_name: name } = feature.properties;
-    layer.bindTooltip(() => tipsRef.current[code] || `<b>${name}</b><br/>No data`, { sticky: true });
+    layer.bindTooltip(() => tipsRef.current[code] || `<b>${esc(name)}</b><br/>No data`, { sticky: true });
     layer.on({
       mouseover: (e) => { if (code !== selRef.current) e.target.setStyle({ weight: 2, opacity: 1, color: '#fff', fillOpacity: 1 }); },
       mouseout: (e) => layerRef.current?.resetStyle(e.target),
@@ -234,7 +250,7 @@ const GLOSSARY = [
 ];
 
 // "Where is the air quality?" in plain words: level, a You-are-here scale, and each pollutant compared with WHO limits.
-function AirPanel({ air, chart }) {
+function AirPanel({ air, chart, savedNote }) {
   const levels = air?.levels ?? [];
   const level = levels.find((l) => l.key === air?.level);
   const driver = air?.pollutants?.find((p) => p.key === air?.driver);
@@ -248,6 +264,9 @@ function AirPanel({ air, chart }) {
       </h3>
       {air?.message && (
         <p className="text-xs text-amber-300 flex gap-1.5"><AlertTriangle className="w-4 h-4 shrink-0" /> {air.message}</p>
+      )}
+      {savedNote && (
+        <p className="text-xs text-amber-300 flex gap-1.5"><WifiOff className="w-4 h-4 shrink-0" /> {savedNote}</p>
       )}
       {!level ? (
         <p className="text-xs text-slate-500">No live air-quality data for this region right now.</p>
@@ -424,17 +443,19 @@ export default function App() {
   const [airError, setAirError] = useState(null);
   const [airLoading, setAirLoading] = useState(false);
   const [layer, setLayer] = useState(qs.get('layer') === 'air' ? 'air' : 'health');
-  const [airPollutant, setAirPollutant] = useState(qs.get('pollutant') || 'pm2_5');
-  const [selectedRegion, setSelectedRegion] = useState((qs.get('region') || '').toUpperCase() || null);
+  const [airPollutant, setAirPollutant] = useState(safePollutant(qs.get('pollutant')));
+  const [selectedRegion, setSelectedRegion] = useState(safeRegion(qs.get('region')));
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [retryTick, setRetryTick] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
+  // Voice input for the region search box (permission is asked only when the mic button is tapped)
+  const voice = useVoiceInput({ lang: 'en-PH', onText: setSearchQuery });
 
-  const [indicatorCode, setIndicatorCode] = useState(qs.get('ind') || '3.4.1');
-  const [sex, setSex] = useState(qs.get('sex') || 'Both Sexes');
-  const [year, setYear] = useState(Number(qs.get('year')) || null);
+  const [indicatorCode, setIndicatorCode] = useState(safeInd(qs.get('ind')));
+  const [sex, setSex] = useState(safeSex(qs.get('sex')));
+  const [year, setYear] = useState(safeYear(qs.get('year')));
   const [playing, setPlaying] = useState(false);
 
   const [isMobilePanelMinimized, setIsMobilePanelMinimized] = useState(false);
@@ -450,6 +471,11 @@ export default function App() {
   const cacheRef = useRef(new Map()); // url -> { t, ttl, promise }
   const [stats, setStats] = useState({ network: 0, cached: 0 });
   const [retryAir, setRetryAir] = useState(0);
+  // Offline support (service worker): are we offline? was any answer a saved copy? is the app ready for offline use?
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [savedAt, setSavedAt] = useState(null);
+  const [offlineReady, setOfflineReady] = useState(false);
+  const [bootTick, setBootTick] = useState(0);
 
   // One place for requests. Successful responses are kept in memory for `ttl`, so going back and forth between
   // regions, years or map modes sends nothing. Failures are never cached, so "Retry" really retries.
@@ -466,6 +492,11 @@ export default function App() {
     const promise = (async () => {
       try {
         const res = await fetch(url);
+        if (res.headers.get('x-spiro-from-cache') === '1') { // answered from the copy the service worker saved earlier
+          const t = Number(res.headers.get('x-spiro-saved-at')) || 0;
+          if (t) setSavedAt((p) => (p === null ? t : Math.min(p, t)));
+          addDebugLog(`${label} · saved copy`, url, 'served by the service worker from the copy saved on this device', 'CACHE');
+        }
         if (!res.ok) {
           let detail = '';
           try { detail = (await res.json()).detail ?? ''; } catch { /* body was not JSON */ }
@@ -476,7 +507,12 @@ export default function App() {
         const data = await res.json();
         addDebugLog(label, url, Array.isArray(data) ? `${data.length} items` : `keys: ${Object.keys(data).join(', ')}`);
         return data;
-      } catch (err) {
+      } catch (e) {
+        const err = e instanceof TypeError // fetch() itself failed: no connection
+          ? new Error(navigator.onLine
+              ? 'Could not reach the server. Please check your connection and try again.'
+              : 'You are offline, so this live data cannot be loaded. Reconnect and try again.')
+          : e;
         addDebugLog('ERROR', url, err.message, 'FAIL');
         cacheRef.current.delete(url);
         throw err;
@@ -486,7 +522,30 @@ export default function App() {
     return promise;
   };
 
-  // 1. One-time loads (kept for the whole session)
+  // Online / offline awareness, plus the "ready for offline use" message sent by the service worker (src/pwa.js)
+  useEffect(() => {
+    const goOffline = () => setOffline(true);
+    const goOnline = () => {
+      setOffline(false);
+      setError(null);
+      cacheRef.current.clear();   // forget answers that came from the saved copy
+      setSavedAt(null);
+      setBootTick((t) => t + 1);  // reload shapes, directory and filters
+      setRetryAir((t) => t + 1);  // reload live air quality
+      setRetryTick((t) => t + 1); // reload the selected region
+    };
+    const ready = () => { setOfflineReady(true); setTimeout(() => setOfflineReady(false), 6000); };
+    window.addEventListener('offline', goOffline);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('spiro:offline-ready', ready);
+    return () => {
+      window.removeEventListener('offline', goOffline);
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('spiro:offline-ready', ready);
+    };
+  }, []);
+
+  // 1. One-time loads (kept for the whole session; repeated after reconnecting)
   useEffect(() => {
     apiGet('/api/v1/regions', 'GET (GeoJSON)').then(setGeoJson).catch((e) => setError(`Map failed to load: ${e.message}`));
     apiGet('/api/v1/regions/list', 'GET (Directory)').then(setDirectory).catch(() => {});
@@ -496,7 +555,7 @@ export default function App() {
       setIndicatorCode((c) => (m.indicators.some((i) => i.code === c) ? c : m.indicators[0].code));
       setSex((s) => (m.sexes.includes(s) ? s : 'Both Sexes'));
     }).catch((e) => setError(`Could not load health filters: ${e.message}`));
-  }, []);
+  }, [bootTick]);
 
   // 2. Live air quality for ALL regions in one batch request, fetched only when the user switches to that mode
   useEffect(() => {
@@ -549,12 +608,12 @@ export default function App() {
   useEffect(() => { // Back / Forward: restore the view stored in the URL
     const onPop = () => {
       const q = new URLSearchParams(window.location.search);
-      setSelectedRegion((q.get('region') || '').toUpperCase() || null);
+      setSelectedRegion(safeRegion(q.get('region')));
       setLayer(q.get('layer') === 'air' ? 'air' : 'health');
-      if (q.get('pollutant')) setAirPollutant(q.get('pollutant'));
-      if (q.get('ind')) setIndicatorCode(q.get('ind'));
-      if (q.get('sex')) setSex(q.get('sex'));
-      if (q.get('year')) setYear(Number(q.get('year')));
+      setAirPollutant(safePollutant(q.get('pollutant')));
+      setIndicatorCode(safeInd(q.get('ind')));
+      setSex(safeSex(q.get('sex')));
+      if (safeYear(q.get('year'))) setYear(safeYear(q.get('year')));
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -605,6 +664,7 @@ export default function App() {
   }], [analytics]);
 
   const airNow = analytics?.real_time_forecast;
+  const savedNote = savedAt ? `This is a saved copy from ${fmtSaved(savedAt)}, not a live reading.` : null;
   const airLevel = airNow?.levels?.find((l) => l.key === airNow.level);
   const pm = airNow?.pollutants?.find((p) => p.key === 'pm2_5');
   const airLineBase = airLevel
@@ -638,7 +698,7 @@ export default function App() {
         if (!lvl) continue;
         colors[r.code] = lvl.color;
         entries[r.code] = { v: s.aqi, color: lvl.color };
-        tips[r.code] = `<b>${r.name}</b><br/>${lvl.label} · AQI ${s.aqi}${s.value != null ? `<br/>${fmt(s.value)} µg/m³` : ''}`;
+        tips[r.code] = `<b>${esc(r.name)}</b><br/>${esc(lvl.label)} · AQI ${esc(s.aqi)}${s.value != null ? `<br/>${esc(fmt(s.value))} µg/m³` : ''}`;
       }
       Object.entries(entries).sort((a, b) => b[1].v - a[1].v).forEach(([c], i) => { entries[c].rank = i + 1; });
     } else if (mapData?.has_data) {
@@ -648,7 +708,7 @@ export default function App() {
         const color = rampColor(mapData.count > 1 ? (mapData.count - s.rank) / (mapData.count - 1) : 1); // rank-based
         colors[r.code] = color;
         entries[r.code] = { v: s.value, rank: s.rank, color };
-        tips[r.code] = `<b>${r.name}</b><br/>${s.value} ${mapData.unit} · rank ${s.rank}/${mapData.count}`;
+        tips[r.code] = `<b>${esc(r.name)}</b><br/>${esc(s.value)} ${esc(mapData.unit)} · rank ${esc(s.rank)}/${esc(mapData.count)}`;
       }
     }
     return { colors, tips, entries };
@@ -666,7 +726,7 @@ export default function App() {
   const hasColors = Object.keys(view.colors).length > 0;
 
   const airBlock = analytics && (
-    <AirPanel air={airNow} chart={airSeries[0].points.length > 0 && (
+    <AirPanel air={airNow} savedNote={savedNote} chart={airSeries[0].points.length > 0 && (
       <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
         <p className="text-xs text-slate-400 font-semibold mb-1">Fine dust (PM2.5) through today vs the WHO healthy limit</p>
         <LineChart series={airSeries} formatX={(h) => `${h}:00`} refLine={{ y: 15, label: 'WHO healthy limit (15)' }} />
@@ -726,6 +786,22 @@ export default function App() {
           <Terminal className="w-3.5 h-3.5 text-sky-400" /> Debug
         </button>
       </header>
+
+      {(offline || savedAt) && (
+        <div role="status" className="shrink-0 bg-amber-950/80 border-b border-amber-800/60 text-amber-100 text-xs px-4 py-2 flex items-start gap-2 z-20">
+          <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            {offline
+              ? `You are offline. Spiro opened from the files saved on this device. Live air quality cannot be updated until you reconnect${savedAt ? `; the data shown was saved ${fmtSaved(savedAt)}` : ''}.`
+              : `The live server could not be reached, so Spiro is showing data saved ${fmtSaved(savedAt)}.`}
+          </span>
+        </div>
+      )}
+      {offlineReady && !offline && (
+        <div role="status" className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[9999] bg-emerald-950 border border-emerald-700 text-emerald-100 text-xs rounded-lg px-4 py-2 shadow-xl flex items-center gap-2">
+          <Info className="w-4 h-4" /> Spiro is now ready to work offline.
+        </div>
+      )}
 
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
         {/* MAP */}
@@ -888,10 +964,29 @@ export default function App() {
               </h4>
               <div className="relative">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input type="text" placeholder="Search region by name or code..." value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-4 py-2 text-sm text-slate-100 outline-none focus:border-emerald-500" />
+                <input type="text" id="region-search" aria-label="Search region by name or code" maxLength={60} autoComplete="off"
+                  placeholder="Type or speak a region name..." value={searchQuery}
+                  onChange={(e) => { setSearchQuery(e.target.value); if (voice.status !== 'listening' && voice.status !== 'idle') voice.reset(); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && ranked[0]) setSelectedRegion(ranked[0].code); }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-12 py-2 text-sm text-slate-100 outline-none focus:border-emerald-500" />
+                <button type="button" onClick={voice.status === 'listening' ? voice.stop : voice.start}
+                  aria-label={voice.status === 'listening' ? 'Stop voice search' : 'Search by voice'}
+                  aria-pressed={voice.status === 'listening'}
+                  title={voice.supported ? 'Search by voice (asks for microphone permission when tapped)' : 'Voice input is not supported in this browser'}
+                  className={`absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full transition ${
+                    voice.status === 'listening' ? 'bg-red-500/20 text-red-300 animate-pulse'
+                      : !voice.supported || voice.status === 'denied' ? 'text-slate-500 hover:bg-slate-800' : 'text-sky-300 hover:bg-slate-800'}`}>
+                  {voice.status === 'denied' || !voice.supported ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
               </div>
+              {voice.message && (
+                <p role="status" aria-live="polite" className={`text-[11px] flex gap-1.5 ${
+                  voice.status === 'listening' ? 'text-sky-300' : voice.status === 'success' ? 'text-emerald-300' : 'text-amber-300'}`}>
+                  {voice.status === 'success' ? <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" /> : voice.status === 'listening' ? <Mic className="w-3.5 h-3.5 shrink-0 mt-0.5" /> : <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                  <span>{voice.message}</span>
+                </p>
+              )}
+              <p className="text-[10px] text-slate-500">Press Enter to open the first match. Typing always works.</p>
               <div className="grid grid-cols-1 gap-2">
                 {directory.length > 0 && ranked.length === 0 && (
                   <p className="text-xs text-slate-500 text-center py-3">No regions match "{searchQuery}". Clear the search to see all 17 regions.</p>
@@ -912,6 +1007,16 @@ export default function App() {
                 Air quality: <a className="underline" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a>, using
                 Copernicus Atmosphere Monitoring Service (CAMS) model data.
               </p>
+              <details className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm">
+                <summary className="cursor-pointer font-semibold text-slate-200">Privacy and permissions</summary>
+                <ul className="mt-2 space-y-1.5 text-[13px] text-slate-300 leading-relaxed list-disc pl-4">
+                  <li>No account, no login, no advertising and no tracking. Spiro does not ask for personal information.</li>
+                  <li>Microphone: used only when you tap the mic button, and only while it says “Listening”. Your browser’s online speech service turns your voice into text (Chrome uses Google’s). Spiro does not record or store audio, and the words only fill the search box on your device.</li>
+                  <li>What you type or say in the search box is never sent to Spiro’s server.</li>
+                  <li>Saved on your device: the app files and public air-quality and health data, so Spiro can open offline. Remove them any time in your browser’s site settings.</li>
+                </ul>
+              </details>
+              <p className="text-[10px] text-slate-600 pb-2">Spiro v{APP_VERSION}{BUILD_DATE && ` · built ${BUILD_DATE}`}</p>
             </div>
           </div>
         </div>
