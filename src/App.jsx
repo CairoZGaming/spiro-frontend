@@ -8,7 +8,7 @@ import {
 import { useVoiceInput } from './useVoiceInput';
 
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || 'https://spiro-backend-production-5a52.up.railway.app';
+  import.meta.env.VITE_API_BASE_URL;
 // Optional. The map works without any key (region shapes on a dark background).
 // For street context, request a free key at https://carto.com/basemaps/apikey and set VITE_CARTO_KEY.
 // (It is a public, browser-side key: restrict it to your website's domain in the CARTO dashboard.)
